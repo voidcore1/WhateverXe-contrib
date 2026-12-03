@@ -4461,6 +4461,7 @@ bool XE::xelpInstallHostRPS(KernelPatcher &patcher,size_t index,mach_vm_address_
 
 void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	display13HDRMirror=checkKernelArgument("-wex-edp-hdr-bl");
+	display13VBLReplay=checkKernelArgument("-wex-vbl-replay");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -6227,7 +6228,61 @@ bool XE::processDisplay13FramebufferIRQ(KernelPatcher &patcher,size_t index,mach
 		}
 		IORegistryEntry::getRegistryRoot()->setProperty("WEXIdleTimerRearm",idleRouted);
 	}
+	// -wex-vbl-replay: hwSetInterruptState (donor +0x7229A) returns 0xE00002C7 without touching
+	// the pipe interrupt mask while the FB has no active display path (+0x4A00/+0x49E8 == 0),
+	// which is the case inside the panel modeset. The VBL enable lost there is never re-applied,
+	// so every later flip fails ("FB0: Flip called without enabling VBL") and the panel stays
+	// black. Remember the last rejected FB0 request and replay it once the path exists.
+	// Same fix as retropineaple/WhateverXe adlp-edp ceaa2ea3 (ADL-P Samsung OLED).
+	if(swRouted && display13VBLReplay) {
+		const char *irqSymbol="__ZN31AppleIntelFramebufferController19hwSetInterruptStateEPvjP21AppleIntelFramebuffer";
+		const uint8_t irqEntry[] {0x55,0x48,0x89,0xE5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xEC,0x38};
+		const auto irq=patcher.solveSymbol<mach_vm_address_t>(index,irqSymbol,address,size);patcher.clearError();
+		bool irqRouted=irq==address+0x7229A && !memcmp(reinterpret_cast<void *>(irq),irqEntry,sizeof(irqEntry));
+		if(irqRouted) {
+			KernelPatcher::RouteRequest irqRoute {irqSymbol,wrapDisplay13FBInterruptState,orgDisplay13FBInterruptState};
+			irqRouted=patcher.routeMultipleShort(index,&irqRoute,1,address,size);
+			patcher.clearError();
+		}
+		if(!irqRouted)orgDisplay13FBInterruptState=0;
+		IORegistryEntry::getRegistryRoot()->setProperty("WEXVBLReplayReady",irqRouted);
+	}
 	return swRouted;
+}
+
+namespace {
+struct Display13PendingVBL {void *controller {},*ref {};IOService *fb {};uint32_t state {},lastResult {},rejected {},replayed {},replayResult {};bool pending {};};
+Display13PendingVBL display13PendingVBL;
+uint32_t display13FBPathCount(IOService *fb) {
+	if(!fb || fb->getMetaClass()->getClassSize()<0x4B90)return 0;
+	return Display13FBMemory::field<int32_t>(fb,0x3FD8)==-1 ? Display13FBMemory::field<uint32_t>(fb,0x49E8) :
+		Display13FBMemory::field<uint32_t>(fb,0x4A00);
+}
+void display13PublishVBL() {
+	const auto &p=display13PendingVBL;
+	uint64_t r[7] {1,p.pending,p.state,p.lastResult,p.rejected,p.replayed,p.replayResult};
+	IORegistryEntry::getRegistryRoot()->setProperty("WEXVBLReplay",r,sizeof(r));
+}
+}
+uint32_t XE::wrapDisplay13FBInterruptState(void *controller,void *ref,uint32_t state,IOService *fb) {
+	const auto paths=display13FBPathCount(fb);
+	const auto result=FunctionCast(wrapDisplay13FBInterruptState,callbackXE->orgDisplay13FBInterruptState)(controller,ref,state,fb);
+	const bool fb0=fb && fb->getMetaClass()->getClassSize()>=0x4B90 && Display13FBMemory::field<uint32_t>(fb,0x1DC)==0;
+	if(fb0) {
+		auto &p=display13PendingVBL;
+		if(result && !paths) {
+			p.controller=controller;p.ref=ref;p.fb=fb;p.state=state;p.lastResult=result;++p.rejected;p.pending=true;
+			display13PublishVBL();
+		} else if(p.pending && p.ref==ref) {p.pending=false;display13PublishVBL();}
+	}
+	return result;
+}
+void XE::display13ReplayVBL() {
+	auto &p=display13PendingVBL;auto org=callbackXE->orgDisplay13FBInterruptState;
+	if(!p.pending || !org || !p.fb || !display13FBPathCount(p.fb))return;
+	p.pending=false;
+	p.replayResult=reinterpret_cast<uint32_t (*)(void *,void *,uint32_t,IOService *)>(org)(p.controller,p.ref,p.state,p.fb);
+	++p.replayed;display13PublishVBL();
 }
 
 // -wex-no-edp-hpd: keep the internal eDP panel's HPD-A masked, as the DSI
@@ -8764,6 +8819,7 @@ uint32_t XE::wrapAlderLakeNConnectionAttr(IOService *fb,int connection,uint32_t 
     adlnFrontendSnapshot(fb,r);adlnPublishFrontend("Attr","Entry",r);
     const auto result=FunctionCast(wrapAlderLakeNConnectionAttr,callbackXE->orgAlderLakeNConnectionAttr)(fb,connection,attribute,value);
     r[5]=result;r[6]=!result && value ? *value : 0;adlnFrontendSnapshot(fb,r);adlnPublishFrontend("Attr","Last",r);
+    if(callbackXE->display13VBLReplay && r[2]==0)display13ReplayVBL();
     if(attribute=='cena' || attribute=='enab' || attribute=='flgs') {
         char key[64];snprintf(key,sizeof(key),"N97FBAttr%u_%08x",static_cast<uint32_t>(r[2]),attribute);
         IORegistryEntry::getRegistryRoot()->setProperty(key,r,sizeof(r));

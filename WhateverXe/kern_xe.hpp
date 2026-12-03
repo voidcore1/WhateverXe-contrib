@@ -90,6 +90,7 @@ private:
     bool adlpLoadOnly {};
     // -wex-edp-hdr-bl: mirror PWM brightness to Intel HDR nits over AUX (PWM-typed VBT, panel without a PWM pin).
     bool display13HDRMirror {};
+    bool display13VBLReplay {};
     bool processADLPLoadOnly(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     static IOService *rejectADLPFramebufferProbe(IOService *,IOService *,SInt32 *);
     static IOService *rejectADLPAcceleratorProbe(IOService *,IOService *,SInt32 *);
@@ -406,6 +407,9 @@ private:
 	static uint32_t wrapAlderLakeNPortState(OSObject *port);
     mach_vm_address_t orgDisplay13GMBus {},orgDisplay13GMBusRead {},orgDisplay13GMBusWrite {},adlnGMBusFunction {};
     mach_vm_address_t orgDisplay13FBEnable {},orgAlderLakeNConnectionAttr {},orgAlderLakeNPortDDC {},orgDisplay13FBDDC {};
+    mach_vm_address_t orgDisplay13FBInterruptState {};
+    static uint32_t wrapDisplay13FBInterruptState(void *controller,void *ref,uint32_t state,IOService *fb);
+    static void display13ReplayVBL();
     static uint32_t wrapDisplay13FBEnable(IOService *fb);
     bool processFramebufferAGDC(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     bool processDisplay13TrialAGDC(KernelPatcher &,size_t,mach_vm_address_t,size_t);
