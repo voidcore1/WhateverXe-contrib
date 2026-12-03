@@ -93,6 +93,8 @@ private:
     bool display13VBLReplay {};
     bool display13EDPRateSelect {};
     bool display13EDPIntelOUI {};
+    bool display13PanelDiag {};
+    bool display13PipeWhite {};
     bool processADLPLoadOnly(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     static IOService *rejectADLPFramebufferProbe(IOService *,IOService *,SInt32 *);
     static IOService *rejectADLPAcceleratorProbe(IOService *,IOService *,SInt32 *);
@@ -412,6 +414,7 @@ private:
     mach_vm_address_t orgDisplay13FBInterruptState {};
     static uint32_t wrapDisplay13FBInterruptState(void *controller,void *ref,uint32_t state,IOService *fb);
     static void display13ReplayVBL();
+    static void display13PanelLiveState();
     static uint32_t wrapDisplay13FBEnable(IOService *fb);
     bool processFramebufferAGDC(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     bool processDisplay13TrialAGDC(KernelPatcher &,size_t,mach_vm_address_t,size_t);

@@ -4464,6 +4464,8 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	display13VBLReplay=checkKernelArgument("-wex-vbl-replay");
 	display13EDPRateSelect=checkKernelArgument("-wex-edp-rate-select");
 	display13EDPIntelOUI=checkKernelArgument("-wex-edp-intel-oui");
+	display13PanelDiag=checkKernelArgument("-wex-panel-diag");
+	display13PipeWhite=checkKernelArgument("-wex-pipe-white");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -8889,12 +8891,37 @@ uint32_t XE::wrapDisplay13FBEnable(IOService *fb) {
     const auto result=FunctionCast(wrapDisplay13FBEnable,callbackXE->orgDisplay13FBEnable)(fb);
     r[5]=result;adlnFrontendSnapshot(fb,r);adlnPublishFrontend("Enable","Last",r);return result;
 }
+// -wex-panel-diag: read-only snapshot of pipe A / DDI A (the internal panel's path): plane,
+// transcoder, DP transport, panel power, PCH PWM, PSR and scaler state, as first-after-enable
+// and latest records (WEXPanelLiveFirst/Last, entries are reg<<32|value).
+// -wex-pipe-white: paint pipe A's bottom color white (PIPE_BOTTOM_COLOR 0x70034). The bottom
+// color shows only where no plane covers the pipe: a white panel means the OLED emits and the
+// primary plane is not scanning out; a black one means emission/brightness is still off.
+void XE::display13PanelLiveState() {
+ auto &c=display13FBPower;if(!c.map || !c.map->getVirtualAddress())return;
+ Display13FBSSTIO io{c.map};
+ const bool pipeOn=(io.read(0x45404)&1)!=0; // PWR_WELL_CTL2 PG1 state: pipe A/DDI A live
+ if(!pipeOn)return;
+ if(callbackXE->display13PipeWhite)io.write(0x70034,0x3FFFFFFFU);
+ if(!callbackXE->display13PanelDiag)return;
+ static const uint32_t regs[]={0x70180,0x70188,0x7018C,0x70190,0x7019C,0x701A4,0x701AC,0x7017C,0x70080,
+  0x70008,0x70030,0x70034,0x70040,0x6001C,0x60000,0x6000C,0x60030,0x60040,0x60400,0x60410,0x60540,0x60544,
+  0x64000,0x60800,0x60840,0x60200,0x68180,0x68280,0xC7200,0xC7204,0xC8250,0xC8254,0xC8258,0x45404,0x44408,0x46010};
+ uint64_t r[2+sizeof(regs)/sizeof(regs[0])] {1,0};
+ static uint64_t count;r[1]=++count;
+ for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);++i)r[2+i]=(uint64_t(regs[i])<<32)|io.read(regs[i]);
+ static bool first;
+ auto root=IORegistryEntry::getRegistryRoot();
+ if(!first && (io.read(0x60400)&0x80000000U)){first=true;root->setProperty("WEXPanelLiveFirst",r,sizeof(r));}
+ root->setProperty("WEXPanelLiveLast",r,sizeof(r));
+}
 uint32_t XE::wrapAlderLakeNConnectionAttr(IOService *fb,int connection,uint32_t attribute,unsigned long *value) {
     uint64_t r[16] {1,2,0,static_cast<uint32_t>(connection),attribute};
     adlnFrontendSnapshot(fb,r);adlnPublishFrontend("Attr","Entry",r);
     const auto result=FunctionCast(wrapAlderLakeNConnectionAttr,callbackXE->orgAlderLakeNConnectionAttr)(fb,connection,attribute,value);
     r[5]=result;r[6]=!result && value ? *value : 0;adlnFrontendSnapshot(fb,r);adlnPublishFrontend("Attr","Last",r);
     if(callbackXE->display13VBLReplay && r[2]==0)display13ReplayVBL();
+    if((callbackXE->display13PanelDiag || callbackXE->display13PipeWhite) && r[2]==0)display13PanelLiveState();
     if(attribute=='cena' || attribute=='enab' || attribute=='flgs') {
         char key[64];snprintf(key,sizeof(key),"N97FBAttr%u_%08x",static_cast<uint32_t>(r[2]),attribute);
         IORegistryEntry::getRegistryRoot()->setProperty(key,r,sizeof(r));

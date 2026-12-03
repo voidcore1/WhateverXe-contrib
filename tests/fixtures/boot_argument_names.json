@@ -4,6 +4,8 @@
   "-wex-vbl-replay": [],
   "-wex-edp-rate-select": [],
   "-wex-edp-intel-oui": [],
+  "-wex-panel-diag": [],
+  "-wex-pipe-white": [],
   "-wex-hdmi-audio": [],
   "-wex-dsi-audit": [],
   "-wex-dsi-60hz": [],
