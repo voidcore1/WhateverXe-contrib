@@ -7693,11 +7693,31 @@ uint32_t XE::wrapDisplay13ReadAUX(void *port,uint32_t address,void *data,uint32_
  auto &c=display13FBPower;if(!c.lock)return kIOReturnNotReady;
  IOLockLock(c.lock);const bool ready=display13AUXReady(port,false);IOLockUnlock(c.lock);
  if(!ready)return kIOReturnNotReady;
- const auto r=FunctionCast(wrapDisplay13ReadAUX,callbackXE->orgDisplay13ReadAUX)(port,address,data,length);
+ const auto org=FunctionCast(wrapDisplay13ReadAUX,callbackXE->orgDisplay13ReadAUX);
+ const auto r=org(port,address,data,length);
  IOLockLock(c.lock);const bool complete=display13AUXReady(port,false);
  const auto ddi=complete ? Display13FBMemory::field<uint32_t>(port,0x120) : UINT32_MAX;
  const bool panel=ddi<2 && (callbackXE->adlnOutputWiring.panel&(1U<<ddi));IOLockUnlock(c.lock);
  if(!r && complete && panel && display13EDPKeepActive())Display13EDPKeep::capLinkCaps(address,static_cast<uint8_t *>(data),length);
+ // eDP 1.4+ LINK_RATE_SET panels (port of hskun's fix, WhateverXe #236/#257): the panel reads back
+ // LINK_BW_SET (0x100) = 0x01, which is no legacy code, so the donor computes zero link bandwidth
+ // ("Invalid bit rate 0x1", ASSERT(linkBW)). Report the legacy code of the rate LINK_RATE_SET (0x115)
+ // selects in SUPPORTED_LINK_RATES (0x010, 200 kbit/s units). Internal panel only; nothing is written.
+ if(!r && complete && panel && data && address<=0x100 && length>0x100-address) {
+  auto &bw=static_cast<uint8_t *>(data)[0x100-address];
+  if(bw==1) {
+   uint8_t edpRev[4] {},index[4] {},entry[4] {};
+   if(!org(port,0x700,edpRev,1) && edpRev[0]>=3 &&
+      !org(port,0x115,index,1) && (index[0]&7)==index[0] &&
+      !org(port,0x10U+2U*index[0],entry,2)) {
+    const uint32_t rate=(uint32_t(entry[1])<<8|entry[0])*20U;
+    if(rate>=162000U && rate<=810000U && rate%27000U==0) {
+     const uint8_t mapped=static_cast<uint8_t>(rate/27000U);
+     if(mapped==6 || mapped==10 || mapped==12 || mapped==20 || mapped==30)bw=mapped;
+    }
+   }
+  }
+ }
  return r ? r : complete ? 0 : kIOReturnNotReady;
 }
 uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32_t length) {
