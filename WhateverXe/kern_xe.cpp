@@ -1,3 +1,4 @@
+#include "kern_edp_hdr_backlight.hpp"
 #include "kern_display13_color.hpp"
 #include <mach/clock.h>
 #include <kern/clock.h>
@@ -14329,15 +14330,23 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
   bool write(uint32_t r,void *p,uint32_t n){return XE::wrapDisplay13WriteAUX(port,r,p,n)==0;}
  } transport{port};
  EDPAuxBacklight::Caps caps;
- bool ok=aux && powered && EDPAuxBacklight::probe(transport,caps);
- // Enable over AUX is independent of brightness. The native LightUpEDP
- // asserts EDP_BLC_ENABLE (PPS +4 bit2) before this callback; PPS off clears
- // it. That is the pin-enable backend when AUX enable is absent.
- ok=ok && (caps.set || c.panel.pwm.valid());
- if(ok)ok=EDPAuxBacklight::apply(transport,caps,static_cast<EDPAuxBacklight::Action>(action),brightness);
+ const bool vesa=aux && powered && EDPAuxBacklight::probe(transport,caps);
+ // Intel HDR/OLED nits brightness (DPCD 0x340-0x357), as Linux i915 drives it, when the
+ // panel has no usable VESA AUX brightness (Samsung eDP 1.4 OLEDs: 0x724 = 0, no PWM pin).
+ EDPHDRBacklight::Caps hdrCaps;
+ const bool hdr=!vesa && aux && powered && EDPHDRBacklight::probe(transport,hdrCaps);
+ bool ok;
+ if(hdr)ok=EDPHDRBacklight::apply(transport,hdrCaps,action,brightness);
+ else {
+  // Enable over AUX is independent of brightness. The native LightUpEDP
+  // asserts EDP_BLC_ENABLE (PPS +4 bit2) before this callback; PPS off clears
+  // it. That is the pin-enable backend when AUX enable is absent.
+  ok=vesa && (caps.set || c.panel.pwm.valid());
+  if(ok)ok=EDPAuxBacklight::apply(transport,caps,static_cast<EDPAuxBacklight::Action>(action),brightness);
+ }
  IOLockLock(c.lock);
  ok=ok && display13PanelTarget(controller) && display13AUXReady(port,false);
- if(ok && !caps.set) {
+ if(ok && !hdr && !caps.set) {
   uint32_t duty=0;ok=c.panel.pwm.duty(brightness,duty);
   if(ok && action!=2){io.write(0xC8258,duty);ok=io.read(0xC8258)==duty;}
   if(ok && action!=0) {
