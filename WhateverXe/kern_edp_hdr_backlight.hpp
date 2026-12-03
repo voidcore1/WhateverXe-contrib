@@ -20,7 +20,10 @@ constexpr uint32_t MinNits=5;              // keep the panel visibly lit at the 
 constexpr uint32_t EnableDefaultNits=200;  // first enable before macOS has sent a level
 struct Caps {bool valid {};};
 template<class IO> bool probe(IO &io,Caps &c) {
- uint8_t cap[4] {};
+ // The Intel TCON interface belongs to eDP 1.4+ panels (DPCD 0x700 >= 4); older panels keep
+ // the VESA/PWM paths untouched and are never asked for the Intel registers.
+ uint8_t rev=0,cap[4] {};
+ if(!io.read(0x700,&rev,1) || rev<4)return false;
  if(!io.read(TconCap0,cap,4) || !cap[0])return false;
  c.valid=(cap[1]&NitsCap) && (cap[2]&SdrAuxCap);
  return c.valid;

@@ -5,6 +5,7 @@
 #include "kern_xelp_panel_power.hpp"
 #include "kern_xelp_panel_pwm.hpp"
 #include "kern_edp_aux_backlight.hpp"
+#include "kern_edp_hdr_backlight.hpp"
 namespace Display13Panel {
 // Exact c004fc1a LightUpEDP: reject failed power/train before enabling scanout.
 // This adapter admits only the standard native panel (controller+D0 is null),

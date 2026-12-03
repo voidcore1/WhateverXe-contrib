@@ -1,4 +1,3 @@
-#include "kern_edp_hdr_backlight.hpp"
 #include "kern_display13_color.hpp"
 #include <mach/clock.h>
 #include <kern/clock.h>
