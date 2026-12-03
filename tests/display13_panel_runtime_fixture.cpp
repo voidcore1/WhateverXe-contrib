@@ -99,6 +99,8 @@ uint32_t XE::wrapDisplay13WriteAUX(void *p,uint32_t a,void *d,uint32_t n) {
  if(!auxAccess(p))return kIOReturnNotReady;
  for(unsigned i=0;i<n;++i)sink[a+i]=static_cast<uint8_t*>(d)[i];return 0;
 }
+// Diagnostics records published by display13PanelAUX (WEXPanelAUXLast): accepted, not inspected.
+struct IORegistryEntry {struct Root {template<class P,class N> bool setProperty(const char *,P *,N) {return true;}};static Root *getRegistryRoot() {static Root root;return &root;}};
 // METHODS
 unsigned calls=0;bool timeout=false;uint32_t nativeResult=0;
 uint32_t nativePower(void *controller,uint32_t state) {

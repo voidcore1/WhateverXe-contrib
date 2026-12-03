@@ -91,6 +91,7 @@ private:
     // -wex-edp-hdr-bl: mirror PWM brightness to Intel HDR nits over AUX (PWM-typed VBT, panel without a PWM pin).
     bool display13HDRMirror {};
     bool display13VBLReplay {};
+    bool display13EDPRateSelect {};
     bool processADLPLoadOnly(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     static IOService *rejectADLPFramebufferProbe(IOService *,IOService *,SInt32 *);
     static IOService *rejectADLPAcceleratorProbe(IOService *,IOService *,SInt32 *);

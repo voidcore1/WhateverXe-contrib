@@ -13,6 +13,8 @@ binding=re.search(r'static TGLFBBinding::Readout adlnInspectPathBinding\(.*?\n\}
 # -wex-edp-keep switch and record (kern_xe.cpp) with their kernel imports stubbed.
 keep=s[s.index('// -wex-edp-keep: keep the firmware-trained panel link (kern_display13_edp_keep,'):s.index('uint32_t XE::wrapDisplay13ReadAUX(')]
 keep=(r/'tests/display13_edp_keep_stubs.hpp').read_text()+'\n'+keep
+# -wex-edp-rate-select helpers (static, placed before wrapDisplay13WriteAUX).
+keep+='\n'+s[s.index('// -wex-edp-rate-select: eDP 1.4 rate-table panels'):s.index('uint32_t XE::wrapDisplay13WriteAUX(')]
 objects=(r/'tests/tgl_fb_binding.cpp').read_text().split('int main()')[0].replace('port[0x580]','port[0x700]')
 base=(r/'tests/display13_sst_fixture.cpp').read_text().split('int main(')[0]
 base=base.replace('// NATIVE_OBJECTS',objects).replace('// BINDING',binding).replace('// FUNCTIONS',keep+'\n'+functions)
@@ -23,6 +25,7 @@ extra=header[header.index(' bool display13FBAUXHooksReady'):header.index(' mach_
 extra=extra.replace(' bool processDisplay13FramebufferAUX(KernelPatcher &,size_t,mach_vm_address_t,size_t);','').replace('mach_vm_address_t','uintptr_t')
 # The keep decision hook counts as installed: these wrappers see what a matched donor build sees.
 extra+=' uintptr_t orgDisplay13RegsNeedUpdate {1};\n static bool display13EDPKeepActive();\n'
+extra+=' bool display13EDPRateSelect {};\n'
 base=base.replace('struct XE {','struct XE {\n'+extra)
 code=base+(r/'tests/display13_aux_fixture.cpp').read_text()
 assert 'c.bridge.suspend(io)' in s

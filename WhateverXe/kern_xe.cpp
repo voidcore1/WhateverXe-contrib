@@ -4462,6 +4462,7 @@ bool XE::xelpInstallHostRPS(KernelPatcher &patcher,size_t index,mach_vm_address_
 void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	display13HDRMirror=checkKernelArgument("-wex-edp-hdr-bl");
 	display13VBLReplay=checkKernelArgument("-wex-vbl-replay");
+	display13EDPRateSelect=checkKernelArgument("-wex-edp-rate-select");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -7761,7 +7762,9 @@ uint32_t XE::wrapDisplay13ReadAUX(void *port,uint32_t address,void *data,uint32_
  // selects in SUPPORTED_LINK_RATES (0x010, 200 kbit/s units). Internal panel only; nothing is written.
  if(!r && complete && panel && data && address<=0x100 && length>0x100-address) {
   auto &bw=static_cast<uint8_t *>(data)[0x100-address];
-  if(bw==1) {
+  // 0x01 is what this panel reports after firmware; 0x00 is what LINK_RATE_SET selection
+  // (-wex-edp-rate-select) leaves there. Neither is a legacy code.
+  if(bw==1 || (bw==0 && callbackXE->display13EDPRateSelect)) {
    uint8_t edpRev[4] {},index[4] {},entry[4] {};
    if(!org(port,0x700,edpRev,1) && edpRev[0]>=3 &&
       !org(port,0x115,index,1) && (index[0]&7)==index[0] &&
@@ -7776,11 +7779,63 @@ uint32_t XE::wrapDisplay13ReadAUX(void *port,uint32_t address,void *data,uint32_
  }
  return r ? r : complete ? 0 : kIOReturnNotReady;
 }
+// -wex-edp-rate-select: eDP 1.4 rate-table panels select the link rate through LINK_RATE_SET
+// (0x115); the firmware leaves it selected, so a LINK_BW_SET-only retrain leaves source and sink
+// at different rates and the panel never locks. As Linux i915 does for such sinks, write
+// LINK_BW_SET=0 plus the SUPPORTED_LINK_RATES (0x010, 200 kHz units) index of the same rate.
+// Same idea as retropineaple/WhateverXe adlp-edp 90cd026a, without its HBR cap (this panel
+// needs HBR2 for 2880x1800@90). Returns -1 (no translation) for non-rate-table sinks.
+static int display13PanelRateIndex(void *port,uint8_t code,uint32_t (*read)(void *,uint32_t,void *,uint32_t)) {
+ if(code!=0x06 && code!=0x0A && code!=0x14 && code!=0x1E)return -1;
+ uint8_t rev[4] {},raw[16] {};
+ if(read(port,0x700,rev,1) || rev[0]<3 || read(port,0x010,raw,sizeof(raw)))return -1;
+ const uint32_t wanted=uint32_t(code)*1350U;
+ for(unsigned i=0;i<8;++i) {
+  const uint32_t entry=uint32_t(raw[2*i])|(uint32_t(raw[2*i+1])<<8);
+  if(!entry)break;
+  if(entry==wanted)return int(i);
+ }
+ return -1;
+}
+static void display13PanelLinkStatus(void *port,uint32_t (*read)(void *,uint32_t,void *,uint32_t),uint64_t event) {
+ // Sink-side truth after training ends: lane status 0x202-0x204 (CR/EQ/symbol lock and
+ // interlane align), adjust requests 0x206-0x207, and the selected rate/lane settings.
+ uint8_t status[8] {},config[4] {},select[4] {},power[4] {};
+ const auto a=read(port,0x200,status,8),b=read(port,0x100,config,2),d=read(port,0x115,select,1),e=read(port,0x600,power,1);
+ static uint64_t count;
+ uint64_t r[16] {1,++count,event,a,b,d,e};
+ for(unsigned i=0;i<8;++i)r[7+i]=status[i];
+ r[15]=uint64_t(config[0])|(uint64_t(config[1])<<8)|(uint64_t(select[0])<<16)|(uint64_t(power[0])<<24);
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPLinkStatus",r,sizeof(r));
+}
 uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32_t length) {
  auto &c=display13FBPower;if(!c.lock)return kIOReturnNotReady;
- IOLockLock(c.lock);const bool ready=display13AUXReady(port,false);IOLockUnlock(c.lock);
+ IOLockLock(c.lock);const bool ready=display13AUXReady(port,false);
+ const auto ddi=ready ? Display13FBMemory::field<uint32_t>(port,0x120) : UINT32_MAX;
+ const bool panel=ddi<2 && (callbackXE->adlnOutputWiring.panel&(1U<<ddi));IOLockUnlock(c.lock);
  if(!ready)return kIOReturnNotReady;
- const auto r=FunctionCast(wrapDisplay13WriteAUX,callbackXE->orgDisplay13WriteAUX)(port,address,data,length);
+ auto s=callbackXE;
+ const auto orgWrite=FunctionCast(wrapDisplay13WriteAUX,s->orgDisplay13WriteAUX);
+ const auto orgRead=reinterpret_cast<uint32_t (*)(void *,uint32_t,void *,uint32_t)>(s->orgDisplay13ReadAUX);
+ uint32_t r;bool translated=false;
+ if(panel && s->display13EDPRateSelect && orgRead && data && length && length<=16 && address<=0x100 && address+length>0x100) {
+  const auto code=static_cast<const uint8_t *>(data)[0x100-address];
+  const auto index=display13PanelRateIndex(port,code,orgRead);
+  if(index>=0) {
+   uint8_t copy[16];memcpy(copy,data,length);copy[0x100-address]=0;
+   r=orgWrite(port,address,copy,length);
+   uint8_t select=uint8_t(index);
+   if(!r)r=orgWrite(port,0x115,&select,1);
+   translated=true;
+   static uint64_t count;
+   uint64_t rec[8] {1,++count,code,uint64_t(index),r,length>1 && address<=0x101 && address+length>0x101 ? static_cast<const uint8_t *>(data)[0x101-address] : 0xFFU};
+   IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPRateSelect",rec,sizeof(rec));
+  }
+ }
+ if(!translated)r=orgWrite(port,address,data,length);
+ // TRAINING_PATTERN_SET (0x102) back to 0 ends link training: snapshot the panel's view.
+ if(panel && orgRead && !r && data && address<=0x102 && address+length>0x102 && !(static_cast<const uint8_t *>(data)[0x102-address]&0x0F))
+  display13PanelLinkStatus(port,orgRead,0x102);
  IOLockLock(c.lock);const bool complete=display13AUXReady(port,false);IOLockUnlock(c.lock);
  return r ? r : complete ? 0 : kIOReturnNotReady;
 }
@@ -14415,6 +14470,11 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
   }
  }
  if(ok && action!=2 && !hdrOnly)c.panel.brightness=brightness;
+ {
+  static uint64_t count;
+  uint64_t rec[12] {1,++count,action,hdrOnly,brightness,bound,pg,aux,powered,vesa,hdr,ok};
+  IORegistryEntry::getRegistryRoot()->setProperty("WEXPanelAUXLast",rec,sizeof(rec));
+ }
  if(aux)ok=(c.bridge.putAUX(io,ddi).status==Display13Power::Status::Complete) && ok;
  if(pg)ok=display13PanelPowerReference(false) && ok;
  IOLockUnlock(c.lock);if(bound)port->release();return ok;

@@ -17,6 +17,8 @@ binding=re.search(r'static TGLFBBinding::Readout adlnInspectPathBinding\(.*?\n\}
 keep=s[s.index('// -wex-edp-keep: keep the firmware-trained panel link (kern_display13_edp_keep,'):s.index('uint32_t XE::wrapDisplay13ReadAUX(')]
 blank=s[s.index('// -wex-edp-blank (Display13EDPBlank), on top of'):s.index('bool XE::display13EDPBlankReady(')]
 keep=(r/'tests/display13_edp_keep_stubs.hpp').read_text()+'\n'+keep+'\n'+blank
+# -wex-edp-rate-select helpers (static, placed before wrapDisplay13WriteAUX).
+keep+='\n'+s[s.index('// -wex-edp-rate-select: eDP 1.4 rate-table panels'):s.index('uint32_t XE::wrapDisplay13WriteAUX(')]
 objects=(r/'tests/tgl_fb_binding.cpp').read_text().split('int main()')[0].replace('port[0x580]','port[0x700]')
 base=(r/'tests/display13_sst_fixture.cpp').read_text().split('int main(')[0]
 # The real context's boot readout and panel flag, read through the same
@@ -42,6 +44,7 @@ assert ' mach_vm_address_t orgDisplay13RegsNeedUpdate {};' in header and ' stati
 extra+=' static bool display13EDPBlankPower(IOService *,uint32_t,uint32_t &);static bool display13EDPBlankReady();static void display13EDPBlankPublishReady();static bool display13EDPKeepActive();\n'
 extra+=' bool fbOwned {true};bool ownedDisplay13Framebuffer(IOService *) const {return fbOwned;}\n'
 extra+=' uintptr_t orgDisplay13RegsNeedUpdate {};\n static bool wrapDisplay13RegsNeedUpdate(void *controller,void *fb,void *path,void *params,const void *timing,void *scaler);\n'
+extra+=' bool display13EDPRateSelect {};\n'
 base=base.replace('struct XE {','struct XE {\n'+extra)
 code=base+(r/'tests/display13_edp_keep_route_fixture.cpp').read_text()
 if len(sys.argv)>1:
