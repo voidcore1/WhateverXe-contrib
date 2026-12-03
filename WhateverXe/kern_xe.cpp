@@ -4460,6 +4460,7 @@ bool XE::xelpInstallHostRPS(KernelPatcher &patcher,size_t index,mach_vm_address_
 }
 
 void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+	display13HDRMirror=checkKernelArgument("-wex-edp-hdr-bl");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -14308,6 +14309,9 @@ void XE::display13PanelTiming(void *controller,bool apply) {
 // a fresh bound port and retains it only for this synchronous transaction.
 // Native read/writeAUX own their recursive AUX lock and nested power refs.
 bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action) {
+ // action bit 0x10: Intel HDR nits only (PWM-typed VBT on a panel without a PWM pin);
+ // never touches VESA AUX or the PCH PWM registers.
+ const bool hdrOnly=action&0x10;action&=0xF;
  auto s=callbackXE;auto &c=display13FBPower;if(brightness>65535 || action>2)return false;
  IOLockLock(c.lock);Display13FBPanelIO io{c.map};
  const auto ddi=s->firmwarePorts.panel.ddi;
@@ -14329,13 +14333,14 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
   bool write(uint32_t r,void *p,uint32_t n){return XE::wrapDisplay13WriteAUX(port,r,p,n)==0;}
  } transport{port};
  EDPAuxBacklight::Caps caps;
- const bool vesa=aux && powered && EDPAuxBacklight::probe(transport,caps);
+ const bool vesa=!hdrOnly && aux && powered && EDPAuxBacklight::probe(transport,caps);
  // Intel HDR/OLED nits brightness (DPCD 0x340-0x357), as Linux i915 drives it, when the
  // panel has no usable VESA AUX brightness (Samsung eDP 1.4 OLEDs: 0x724 = 0, no PWM pin).
  EDPHDRBacklight::Caps hdrCaps;
  const bool hdr=!vesa && aux && powered && EDPHDRBacklight::probe(transport,hdrCaps);
  bool ok;
  if(hdr)ok=EDPHDRBacklight::apply(transport,hdrCaps,action,brightness);
+ else if(hdrOnly)ok=false;
  else {
   // Enable over AUX is independent of brightness. The native LightUpEDP
   // asserts EDP_BLC_ENABLE (PPS +4 bit2) before this callback; PPS off clears
@@ -14353,7 +14358,7 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
    io.write(0xC8250,value);ok=io.read(0xC8250)==value;
   }
  }
- if(ok && action!=2)c.panel.brightness=brightness;
+ if(ok && action!=2 && !hdrOnly)c.panel.brightness=brightness;
  if(aux)ok=(c.bridge.putAUX(io,ddi).status==Display13Power::Status::Complete) && ok;
  if(pg)ok=display13PanelPowerReference(false) && ok;
  IOLockUnlock(c.lock);if(bound)port->release();return ok;
@@ -14373,7 +14378,16 @@ uint32_t XE::display13PanelBrightness(void *controller,uint32_t brightness) {
   if(ok)*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58)=brightness;
   ok=display13PanelPowerReference(false) && ok;
  }
- IOLockUnlock(c.lock);return ok?0:kIOReturnNotReady;
+ IOLockUnlock(c.lock);
+ // A PWM-typed VBT on an eDP 1.4+ panel that takes Intel HDR nits over AUX (no PWM pin): mirror the level.
+ if((callbackXE->display13HDRMirror && !c.panel.aux)) {
+  IOLockLock(c.panelLock);
+  if(display13PanelAUX(controller,brightness,0x10)) {
+   *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58)=brightness;ok=true;
+  }
+  IOLockUnlock(c.panelLock);
+ }
+ return ok?0:kIOReturnNotReady;
 }
 // Replace the native period write too: an AUX-only panel has no PWM period.
 void XE::display13PanelPWMPeriod(void *access) {
@@ -14401,7 +14415,12 @@ void XE::display13PanelPWMEnable(void *access) {
   io.write(0xC8250,value);const bool ok=io.read(0xC8250)==value;
   if(!display13PanelPowerReference(false) || !ok)c.panelFaulted=true;
  }
- IOLockUnlock(c.lock);
+ auto controller=c.controller;IOLockUnlock(c.lock);
+ if(access==c.access && controller && (callbackXE->display13HDRMirror && !c.panel.aux)) {
+  IOLockLock(c.panelLock);
+  display13PanelAUX(controller,*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE58),1|0x10);
+  IOLockUnlock(c.panelLock);
+ }
 }
 uint32_t XE::wrapDisplay13PanelPower(void *controller,uint32_t state) {
  auto s=callbackXE;auto &c=display13FBPower;
