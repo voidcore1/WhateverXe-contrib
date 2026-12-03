@@ -3,6 +3,7 @@
   "-wex-edp-hdr-bl": [],
   "-wex-vbl-replay": [],
   "-wex-edp-rate-select": [],
+  "-wex-edp-intel-oui": [],
   "-wex-hdmi-audio": [],
   "-wex-dsi-audit": [],
   "-wex-dsi-60hz": [],

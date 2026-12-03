@@ -44,7 +44,7 @@ assert ' mach_vm_address_t orgDisplay13RegsNeedUpdate {};' in header and ' stati
 extra+=' static bool display13EDPBlankPower(IOService *,uint32_t,uint32_t &);static bool display13EDPBlankReady();static void display13EDPBlankPublishReady();static bool display13EDPKeepActive();\n'
 extra+=' bool fbOwned {true};bool ownedDisplay13Framebuffer(IOService *) const {return fbOwned;}\n'
 extra+=' uintptr_t orgDisplay13RegsNeedUpdate {};\n static bool wrapDisplay13RegsNeedUpdate(void *controller,void *fb,void *path,void *params,const void *timing,void *scaler);\n'
-extra+=' bool display13EDPRateSelect {};\n'
+extra+=' bool display13EDPRateSelect {};bool display13EDPIntelOUI {};\n'
 base=base.replace('struct XE {','struct XE {\n'+extra)
 code=base+(r/'tests/display13_edp_keep_route_fixture.cpp').read_text()
 if len(sys.argv)>1:

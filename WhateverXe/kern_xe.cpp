@@ -4463,6 +4463,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	display13HDRMirror=checkKernelArgument("-wex-edp-hdr-bl");
 	display13VBLReplay=checkKernelArgument("-wex-vbl-replay");
 	display13EDPRateSelect=checkKernelArgument("-wex-edp-rate-select");
+	display13EDPIntelOUI=checkKernelArgument("-wex-edp-intel-oui");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -7830,6 +7831,25 @@ uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32
    static uint64_t count;
    uint64_t rec[8] {1,++count,code,uint64_t(index),r,length>1 && address<=0x101 && address+length>0x101 ? static_cast<const uint8_t *>(data)[0x101-address] : 0xFFU};
    IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPRateSelect",rec,sizeof(rec));
+  }
+ }
+ // -wex-edp-intel-oui: Linux i915 writes the Intel source OUI 00:AA:01 to DPCD 0x300 on every
+ // eDP power-up (intel_edp_init_source_oui, "so we can make various Intel-specific AUX services
+ // available (such as HDR backlight controls)"). Samsung OLED TCONs gate their Intel nits
+ // brightness on it. Write it ahead of SET_POWER D0 and keep any other source OUI off the panel.
+ static const uint8_t intelOUI[3]={0x00,0xAA,0x01};
+ if(!translated && panel && s->display13EDPIntelOUI && data && length && length<=16) {
+  const auto bytes=static_cast<const uint8_t *>(data);
+  if(address<=0x600 && address+length>0x600 && bytes[0x600-address]==1) {
+   uint8_t oui[3];memcpy(oui,intelOUI,3);orgWrite(port,0x300,oui,3);
+  }
+  if(address<0x303 && address+length>0x300) {
+   uint8_t copy[16];memcpy(copy,data,length);
+   uint64_t rec[8] {1,0,address,length,UINT64_MAX,UINT64_MAX,UINT64_MAX};
+   static uint64_t count;rec[1]=++count;
+   for(uint32_t at=0x300;at<0x303;++at)if(at>=address && at<address+length) {rec[4+at-0x300]=copy[at-address];copy[at-address]=intelOUI[at-0x300];}
+   r=orgWrite(port,address,copy,length);translated=true;
+   IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPOUIWrite",rec,sizeof(rec));
   }
  }
  if(!translated)r=orgWrite(port,address,data,length);
@@ -14447,8 +14467,23 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
  const bool vesa=!hdrOnly && aux && powered && EDPAuxBacklight::probe(transport,caps);
  // Intel HDR/OLED nits brightness (DPCD 0x340-0x357), as Linux i915 drives it, when the
  // panel has no usable VESA AUX brightness (Samsung eDP 1.4 OLEDs: 0x724 = 0, no PWM pin).
+ uint8_t ouiBefore[3] {0xFF,0xFF,0xFF};bool ouiWritten=false,rangeWritten=false;
+ if(!vesa && aux && powered && s->display13EDPIntelOUI && action!=2) {
+  // Same order as i915: source OUI, then the refresh wait, before the Intel TCON registers.
+  static const uint8_t intelOUI[3]={0x00,0xAA,0x01};
+  if(transport.read(0x300,ouiBefore,3) && memcmp(ouiBefore,intelOUI,3)) {
+   uint8_t oui[3];memcpy(oui,intelOUI,3);
+   ouiWritten=transport.write(0x300,oui,3);
+   if(ouiWritten)IOSleep(50); // VBT hdr_dpcd_refresh_timeout (i915 default 30 ms)
+  }
+ }
  EDPHDRBacklight::Caps hdrCaps;
  const bool hdr=!vesa && aux && powered && EDPHDRBacklight::probe(transport,hdrCaps);
+ if(hdr && s->display13EDPIntelOUI && (ouiWritten || action==1)) {
+  // intel_dp_aux_write_panel_luminance_override: min/max nits of the SDR range (0..400 here).
+  uint8_t range[4]={0,0,uint8_t(EDPHDRBacklight::MaxNits&0xFF),uint8_t(EDPHDRBacklight::MaxNits>>8)};
+  rangeWritten=transport.write(0x34A,range,4);
+ }
  bool ok;
  if(hdr)ok=EDPHDRBacklight::apply(transport,hdrCaps,action,brightness);
  else if(hdrOnly)ok=false;
@@ -14472,7 +14507,8 @@ bool XE::display13PanelAUX(void *controller,uint32_t brightness,unsigned action)
  if(ok && action!=2 && !hdrOnly)c.panel.brightness=brightness;
  {
   static uint64_t count;
-  uint64_t rec[12] {1,++count,action,hdrOnly,brightness,bound,pg,aux,powered,vesa,hdr,ok};
+  uint64_t rec[14] {1,++count,action,hdrOnly,brightness,bound,pg,aux,powered,vesa,hdr,ok,
+   uint64_t(ouiBefore[0])|(uint64_t(ouiBefore[1])<<8)|(uint64_t(ouiBefore[2])<<16),uint64_t(ouiWritten)|(uint64_t(rangeWritten)<<1)};
   IORegistryEntry::getRegistryRoot()->setProperty("WEXPanelAUXLast",rec,sizeof(rec));
  }
  if(aux)ok=(c.bridge.putAUX(io,ddi).status==Display13Power::Status::Complete) && ok;

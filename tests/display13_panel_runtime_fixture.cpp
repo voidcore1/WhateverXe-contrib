@@ -57,6 +57,7 @@ struct KernelPatcher {
 };
 struct XE {
  bool display13HDRMirror {}; // -wex-edp-hdr-bl (off in every scenario here)
+ bool display13EDPIntelOUI {}; // -wex-edp-intel-oui
  static XE *callbackXE;
  void *tglAUXLock=reinterpret_cast<void*>(1);
  bool tglEDPTranscoderReady=true,tglPanelDepthReady=true,tglPanelTimingReady=true,display13PanelPWMReady=true,tglSinkFramingReady=true;
@@ -99,6 +100,7 @@ uint32_t XE::wrapDisplay13WriteAUX(void *p,uint32_t a,void *d,uint32_t n) {
  if(!auxAccess(p))return kIOReturnNotReady;
  for(unsigned i=0;i<n;++i)sink[a+i]=static_cast<uint8_t*>(d)[i];return 0;
 }
+static unsigned sleeps;static void IOSleep(unsigned) {++sleeps;}
 // Diagnostics records published by display13PanelAUX (WEXPanelAUXLast): accepted, not inspected.
 struct IORegistryEntry {struct Root {template<class P,class N> bool setProperty(const char *,P *,N) {return true;}};static Root *getRegistryRoot() {static Root root;return &root;}};
 // METHODS
@@ -199,15 +201,17 @@ int main(int argc,char **argv) {
  }
  // Samsung eDP 1.4 OLED (ATNA40YK07): no usable VESA AUX level (0x724 = 0), no PWM pin,
  // Intel HDR nits over AUX (0x340-0x357). Register values read from the real panel.
- for(unsigned mode:{0U,1U,2U}) { // 0: VBT AUX, 1: VBT PWM + -wex-edp-hdr-bl, 2: VBT PWM, flag off
+ for(unsigned mode:{0U,1U,2U,3U}) { // 0: VBT AUX, 1: VBT PWM + -wex-edp-hdr-bl, 2: VBT PWM, flag off, 3: 1 + -wex-edp-intel-oui
   Fixture f;auto &c=display13FBPower;alignas(8) uint8_t port[0x600]{};uint32_t config[6]{};
   put(port,0x548,config);currentPort=port;portRefs=0;auxOwner=true;auxCalls=failAux=0;
   f.xe.tglPortByDDI=reinterpret_cast<uintptr_t>(+[](unsigned)->OSObject*{return static_cast<OSObject*>(currentPort);});
   if(mode==0){f.xe.firmwarePorts.panel.backlightType=5;f.xe.firmwarePorts.panel.pwmPresent=false;}
-  else f.xe.display13HDRMirror=mode==1;
+  else f.xe.display13HDRMirror=mode==1 || mode==3;
+  f.xe.display13EDPIntelOUI=mode==3;sleeps=0;
   f.map.at(0x45444)=3;
   sink={{0x700,5},{0x701,0x9d},{0x702,0xa6},{0x703,4},{0x720,0},{0x721,1},{0x722,0},{0x723,0},{0x724,0},
-        {0x340,1},{0x341,0x57},{0x342,1},{0x343,0},{0x344,0},{0x354,0},{0x355,0},{0x356,0},{0x357,0}};
+        {0x340,1},{0x341,0x57},{0x342,1},{0x343,0},{0x344,0},{0x354,0},{0x355,0},{0x356,0},{0x357,0},
+        {0x300,0x00},{0x301,0x10},{0x302,0xFA},{0x34A,0},{0x34B,0},{0x34C,0},{0x34D,0}}; // 0x300: an Apple source OUI
   assert(!XE::wrapDisplay13PanelPower(f.ctl,2));
   assert(c.panel.aux==(mode==0));
   assert(!XE::display13PanelBrightness(f.ctl,32768));
@@ -218,6 +222,9 @@ int main(int argc,char **argv) {
   else assert(nits==200 && sink[0x344]==0x90 && sink[0x720]==0 && sink[0x721]==1); // VESA registers untouched
   assert(!XE::display13PanelBrightness(f.ctl,65535));
   if(mode!=2)assert((sink[0x354]|sink[0x355]<<8)==400);
+  if(mode==3)assert(sink[0x300]==0x00 && sink[0x301]==0xAA && sink[0x302]==0x01 && sleeps==1 && // Intel OUI, one wait
+                    sink[0x34A]==0 && sink[0x34B]==0 && sink[0x34C]==0x90 && sink[0x34D]==1); // 0..400 nits override
+  else assert(sink[0x301]==0x10 && sink[0x34C]==0 && !sleeps); // without the flag nothing else is written
   assert(!XE::wrapDisplay13PanelPower(f.ctl,0)); // power-off no longer refused
   f.balanced();assert(!portRefs);
  }

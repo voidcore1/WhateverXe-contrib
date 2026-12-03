@@ -25,7 +25,7 @@ extra=header[header.index(' bool display13FBAUXHooksReady'):header.index(' mach_
 extra=extra.replace(' bool processDisplay13FramebufferAUX(KernelPatcher &,size_t,mach_vm_address_t,size_t);','').replace('mach_vm_address_t','uintptr_t')
 # The keep decision hook counts as installed: these wrappers see what a matched donor build sees.
 extra+=' uintptr_t orgDisplay13RegsNeedUpdate {1};\n static bool display13EDPKeepActive();\n'
-extra+=' bool display13EDPRateSelect {};\n'
+extra+=' bool display13EDPRateSelect {};bool display13EDPIntelOUI {};\n'
 base=base.replace('struct XE {','struct XE {\n'+extra)
 code=base+(r/'tests/display13_aux_fixture.cpp').read_text()
 assert 'c.bridge.suspend(io)' in s

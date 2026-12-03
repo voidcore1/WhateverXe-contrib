@@ -92,6 +92,7 @@ private:
     bool display13HDRMirror {};
     bool display13VBLReplay {};
     bool display13EDPRateSelect {};
+    bool display13EDPIntelOUI {};
     bool processADLPLoadOnly(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     static IOService *rejectADLPFramebufferProbe(IOService *,IOService *,SInt32 *);
     static IOService *rejectADLPAcceleratorProbe(IOService *,IOService *,SInt32 *);
