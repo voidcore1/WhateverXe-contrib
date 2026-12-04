@@ -7880,14 +7880,14 @@ uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32
  if(assrAsked!=UINT32_MAX) {
   uint8_t back[4] {};const uint32_t rb=orgRead ? orgRead(port,0x10A,back,1) : kIOReturnNotReady;
   static uint64_t count;
-  const uint64_t rec[8] {1,++count,address,length,assrAsked,assrCopy[0x10A-address],r,(uint64_t(rb)<<8)|back[0]};
+  uint64_t rec[8] {1,++count,address,length,assrAsked,assrCopy[0x10A-address],r,(uint64_t(rb)<<8)|back[0]};
   IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPASSRWrite",rec,sizeof(rec));
  }
  // TRAINING_PATTERN_SET (0x102) back to 0 ends link training: snapshot the panel's view.
  if(panel && orgRead && !r && data && address<=0x102 && address+length>0x102 && !(static_cast<const uint8_t *>(data)[0x102-address]&0x0F))
  {
   display13PanelLinkStatus(port,orgRead,0x102);
-  const auto &f=s->display13FramingRecord;
+  auto &f=s->display13FramingRecord;
   if(f[0])IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPFraming",f,sizeof(f));
  }
  IOLockLock(c.lock);const bool complete=display13AUXReady(port,false);IOLockUnlock(c.lock);
@@ -8956,7 +8956,7 @@ void XE::display13PanelLiveState() {
  auto root=IORegistryEntry::getRegistryRoot();
  if(!first && (io.read(0x60400)&0x80000000U)){first=true;root->setProperty("WEXPanelLiveFirst",r,sizeof(r));}
  root->setProperty("WEXPanelLiveLast",r,sizeof(r));
- const auto &f=callbackXE->display13FramingRecord;
+ auto &f=callbackXE->display13FramingRecord;
  if(f[0])root->setProperty("WEXEDPFraming",f,sizeof(f));
 }
 uint32_t XE::wrapAlderLakeNConnectionAttr(IOService *fb,int connection,uint32_t attribute,unsigned long *value) {
