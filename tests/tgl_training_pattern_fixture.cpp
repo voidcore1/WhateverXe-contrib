@@ -27,7 +27,7 @@ unsigned observations,nativeCalls;
 struct XE {
  bool adlsDisplaySelected=false;AlderLakeS::Wiring adlsWiring;
  // FIELDS
- bool tglActive=true,tglSinkFramingReady=true;void *tglObservationController{};uintptr_t orgTGLTrainingPattern{};
+ bool tglActive=true,tglSinkFramingReady=true,display13EDPNoASSR=false;void *tglObservationController{};uintptr_t orgTGLTrainingPattern{};
  static uint32_t wrapTGLTrainingPattern(void *,uint32_t);
  static void tglObserveActivation(void*,void*,void*,unsigned,bool,uint32_t){++observations;}
  static void tglTimeEvent(unsigned,unsigned,bool,unsigned,unsigned){}
@@ -133,6 +133,14 @@ int main(){
   invoke();const bool change=d<2&&known&&sr<2;
   assert(reg(0x60540+0x1000*p)==(0x80140300|((change?sr:old)<<6)));
   auto &r=*IORegistryEntry::getRegistryRoot();assert(r.post[11]==change&&r.post[12]==sr);neighbors();
+ }
+ // -wex-edp-no-assr: the panel (combo A/B) keeps Alternate SR clear even when the sink negotiated it;
+ // external ports keep the native field.
+ for(unsigned d:{0u,1u,3u,4u})for(unsigned p=0;p<3;++p)for(unsigned pat=0;pat<6;++pat)for(unsigned old=0;old<2;++old){
+  reset(d,p,pat);port[0x118]=1;object.tglSinkFramingReady=true;object.display13EDPNoASSR=true;
+  reg(0x60540+0x1000*p)=0x80100300|(old<<6);
+  invoke();assert(reg(0x60540+0x1000*p)==(0x80140300|((d<2?0u:old)<<6)));
+  object.display13EDPNoASSR=false;neighbors();++cases;
  }
  // DP-alt keeps its native mode3 and lane count while sharing route ordering.
  for(unsigned d:{3u,4u})for(unsigned p=0;p<3;++p)for(unsigned lanes:{1u,2u,4u}) {
