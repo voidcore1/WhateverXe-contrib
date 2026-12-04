@@ -38,11 +38,15 @@ unsigned syntheticFront(void *port,unsigned,void *data,unsigned){
 }
 unsigned syntheticI2C(void *port,unsigned command,uint32_t *data,unsigned length,uint8_t){return syntheticFront(port,command,data,length);}
 unsigned unsafeTransport(void*,unsigned,uint32_t *packet,unsigned,bool){++auxCalls;packet[0]=0;packet[1]=0x12345678;return 0;}
+// -wex-edp-no-assr: a sink DPCD behind the panel's AUX wrappers.
+uint8_t sinkDPCD[0x2100];
+uint32_t sinkWrite(void *,uint32_t address,void *data,uint32_t length){assert(address+length<=sizeof(sinkDPCD));memcpy(sinkDPCD+address,data,length);return 0;}
+uint32_t sinkRead(void *,uint32_t address,void *data,uint32_t length){assert(address+length<=sizeof(sinkDPCD));memcpy(data,sinkDPCD+address,length);return 0;}
 void waitAUX(unsigned){assert(!locked);}
 void copyAUX(const void *src,void *dst,size_t bytes){memcpy(dst,src,bytes);}
 void stackFail(){assert(false);}
-void auxSetup(Fixture &f,Map &map,unsigned ddi,bool hdmi,unsigned mode){
- setup(f,map,ddi,0,2,20);auto &c=display13FBPower;state.display13FBAUXHooksReady=true;
+void auxSetup(Fixture &f,Map &map,unsigned ddi,bool hdmi,unsigned mode,bool panel=false){
+ setup(f,map,ddi,0,2,20,panel);auto &c=display13FBPower;state.display13FBAUXHooksReady=true;
  if(hdmi){state.adlnOutputWiring.dp=0;state.adlnOutputWiring.hdmi=3;state.adlnOutputWiring.ddc[0]=1;state.adlnOutputWiring.ddc[1]=2;
   assert(Display13FBTopology::apply(f.platform,sizeof(f.platform),f.donor,state.adlnOutputWiring));}
  state.display13AUXControllerSlot=reinterpret_cast<uintptr_t>(&c.controller);put(f.ctl,0xC30,c.lock);
@@ -145,6 +149,34 @@ int main(int argc,char **argv){
   assert(b.putAUX(io,0).status==Display13Power::Status::Complete&&b.auxBusy());
   assert(b.endAUXCommand(io,0)&&b.putAUX(io,0).status==Display13Power::Status::Complete);
   assert(!b.auxBusy()&&!b.state.refs[0]);}
+ // -wex-edp-no-assr: EDP_CONFIGURATION_SET (0x10A) bit0 is cleared on the panel only and only with
+ // the flag, alone or inside a burst, without touching the caller's buffer; every panel write is recorded.
+ // The end of training (0x102 = 0) publishes the sink DPCD snapshot.
+ unsigned assrCases=0,assrPanel=0;
+ for(bool flag:{false,true})for(unsigned ddi:{0U,1U})for(uint8_t asked:{uint8_t(0),uint8_t(1),uint8_t(3)}) {
+  Fixture f(0,0,ddi);Map map;auxSetup(f,map,ddi,false,0,ddi==0);
+  const bool panel=(state.adlnOutputWiring.panel&(1U<<ddi))!=0;assrPanel+=panel;assert(panel==(ddi==0));
+  state.orgDisplay13ReadAUX=reinterpret_cast<uintptr_t>(sinkRead);state.orgDisplay13WriteAUX=reinterpret_cast<uintptr_t>(sinkWrite);
+  state.display13EDPNoASSR=flag;memset(sinkDPCD,0xAA,sizeof(sinkDPCD));
+  auto &reg=IORegistryEntry::getRegistryRoot()->data;reg.erase("WEXEDPASSRWrite");reg.erase("WEXEDPDPCD");
+  const uint8_t expect=flag&&panel ? uint8_t(asked&0xFE) : asked;
+  uint8_t value=asked;assert(!XE::wrapDisplay13WriteAUX(f.port,0x10A,&value,1));
+  assert(value==asked && sinkDPCD[0x10A]==expect);
+  uint8_t burst[4]={1,2,asked,4};assert(!XE::wrapDisplay13WriteAUX(f.port,0x108,burst,4));
+  assert(burst[2]==asked && sinkDPCD[0x108]==1 && sinkDPCD[0x109]==2 && sinkDPCD[0x10A]==expect && sinkDPCD[0x10B]==4);
+  uint8_t other=asked;assert(!XE::wrapDisplay13WriteAUX(f.port,0x109,&other,1) && sinkDPCD[0x109]==asked);
+  if(panel) {
+   const auto &r=reg.at("WEXEDPASSRWrite");assert(r.size()==64);uint64_t rec[8];memcpy(rec,r.data(),64);
+   assert(rec[0]==1 && rec[2]==0x108 && rec[3]==4 && rec[4]==asked && rec[5]==expect && rec[6]==0 && rec[7]==expect);
+   sinkDPCD[0x00D]=0x09;uint8_t end=0;assert(!XE::wrapDisplay13WriteAUX(f.port,0x102,&end,1));
+   const auto &d=reg.at("WEXEDPDPCD");assert(d.size()==16*16);
+   assert(d[13]==0x09 && d[16*3+2]==0 && d[16*3+10]==expect && d[16*12]==0xAA && d[16*12+1]==0xEE && d[16*8+8]==0xEE);
+   assert(d[16*15]==0 && d[16*15+1]==0);
+  } else assert(!reg.count("WEXEDPASSRWrite") && !reg.count("WEXEDPDPCD"));
+  state.display13EDPNoASSR=false;++assrCases;
+ }
+ assert(assrCases==12 && assrPanel==6);
+ printf("PASS -wex-edp-no-assr: panel 0x10A bit0 masked only with the flag (%u writes, %u on the panel), records and DPCD snapshot\n",assrCases,assrPanel);
  unsigned counterexamples=0;
  if(image){
   for(unsigned ddi=0;ddi<2;++ddi)for(unsigned op=0;op<3;++op)for(unsigned fault=1;fault<=2;++fault){

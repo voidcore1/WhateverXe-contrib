@@ -60,6 +60,7 @@ bool adlnWriterMappingBound(){return bound;}
 uintptr_t display13FBExpectedOwner(void*){return 0;}
 struct XE {
  XELP::VBT::Ports firmwarePorts;bool tglSinkFramingReady=true;
+ bool display13EDPNoASSR=false;uint64_t display13FramingRecord[12]{};
  bool display13ClockOrderReady=false;
  static bool display13StopTranscoder(void*){assert(false);return false;}
  static bool display13TrainingPath(void*,uint32_t&,uint32_t&){return false;}
@@ -179,10 +180,16 @@ int main(int argc,char **argv){
   assert(!XE::wrapDisplay13SignalLevels(f.port,0,0,nullptr));
   XELP::ComboPolicy expected;assert(expected.select(XELP::ComboPolicy::Platform::ADLP,rate,true,low,false,0,0));
   assert(((map.regs[map.base+0x89c]>>24)&0x7f)==expected.coefficients.scalar);
-  for(unsigned enhanced=0;enhanced<2;++enhanced)for(unsigned pattern=0;pattern<6;++pattern) {
+  for(bool noASSR:{false,true})for(unsigned enhanced=0;enhanced<2;++enhanced)for(unsigned pattern=0;pattern<6;++pattern) {
    const uint32_t patterns[]={0x200,0,0x100,0x400,0x500,0x300};
+   // -wex-edp-no-assr keeps DP_TP_CTL bit6 (Alternate SR Enable) clear on the panel, as the firmware does.
+   state.display13EDPNoASSR=noASSR;const auto seen=state.display13FramingRecord[1];
    f.port[0x11A]=enhanced;assert(!XE::wrapDisplay13TrainingPattern(f.path,pattern));
-   assert(map.regs[0x60540+0x1000*pipe]==(0x80000000|patterns[pattern]|(enhanced<<18)|(sr<<6)));
+   const uint32_t expect=0x80000000|patterns[pattern]|(enhanced<<18)|((noASSR?0U:sr)<<6);
+   assert(map.regs[0x60540+0x1000*pipe]==expect);
+   const auto &rec=state.display13FramingRecord;
+   assert(rec[0]==1 && rec[1]==seen+1 && rec[2]==pattern && rec[5]==expect && rec[7]==sr && rec[8]==(noASSR?0U:sr) && rec[9]==noASSR && rec[10]==pipe && rec[11]==ddi);
+   state.display13EDPNoASSR=false;
   }
   assert(!XE::wrapDisplay13EnablePort(f.port));assert(!XE::wrapDisplay13DisablePort(f.port));assert(objectRefs.empty());
   display13FBPower.panelFaulted=true;assert(!XE::display13SSTPort(f.port));

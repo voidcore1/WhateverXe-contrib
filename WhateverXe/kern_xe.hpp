@@ -95,6 +95,9 @@ private:
     bool display13EDPIntelOUI {};
     bool display13PanelDiag {};
     bool display13PipeWhite {};
+    // -wex-edp-no-assr: run the panel link without the eDP Alternate Scrambler Reset on both ends.
+    bool display13EDPNoASSR {};
+    uint64_t display13FramingRecord[12] {};
     bool processADLPLoadOnly(KernelPatcher &,size_t,mach_vm_address_t,size_t);
     static IOService *rejectADLPFramebufferProbe(IOService *,IOService *,SInt32 *);
     static IOService *rejectADLPAcceleratorProbe(IOService *,IOService *,SInt32 *);

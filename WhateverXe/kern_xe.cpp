@@ -4466,6 +4466,7 @@ void XE::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
 	display13EDPIntelOUI=checkKernelArgument("-wex-edp-intel-oui");
 	display13PanelDiag=checkKernelArgument("-wex-panel-diag");
 	display13PipeWhite=checkKernelArgument("-wex-pipe-white");
+	display13EDPNoASSR=checkKernelArgument("-wex-edp-no-assr");
 	// This must precede tglLoadHDMIWiring, tglPrepareMMIOUC and TGL FIA reads.
 	auto physicalGPU = OSDynamicCast(IOPCIDevice, info->videoBuiltin);
 	selectProfile(XELP::deviceProfile(physicalGPU));
@@ -7810,6 +7811,17 @@ static void display13PanelLinkStatus(void *port,uint32_t (*read)(void *,uint32_t
  for(unsigned i=0;i<8;++i)r[7+i]=status[i];
  r[15]=uint64_t(config[0])|(uint64_t(config[1])<<8)|(uint64_t(select[0])<<16)|(uint64_t(power[0])<<24);
  IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPLinkStatus",r,sizeof(r));
+ // WEXEDPDPCD: sink DPCD right after training, same ranges as ~/hackintosh/linux-panel-dump.sh for a 1:1 diff.
+ // Layout: 16-byte rows; row i = 16 bytes read at blocks[i].address (unread tail and failed reads = 0xEE);
+ // final row: bytes 0-1 = little-endian bitmask of failed reads (bit i = row i).
+ static const struct {uint16_t address;uint8_t length;} blocks[]={{0x000,16},{0x010,16},{0x070,16},{0x100,16},
+  {0x110,16},{0x160,16},{0x170,16},{0x200,16},{0x2008,8},{0x300,16},{0x340,16},{0x350,8},{0x600,1},{0x700,16},{0x720,16}};
+ constexpr unsigned rows=sizeof(blocks)/sizeof(blocks[0]);
+ uint8_t dump[16*(rows+1)];memset(dump,0xEE,sizeof(dump));
+ uint32_t failed=0;
+ for(unsigned i=0;i<rows;++i)if(read(port,blocks[i].address,dump+16*i,blocks[i].length)){failed|=1U<<i;memset(dump+16*i,0xEE,16);}
+ memset(dump+16*rows,0,16);dump[16*rows]=uint8_t(failed);dump[16*rows+1]=uint8_t(failed>>8);
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPDPCD",dump,sizeof(dump));
 }
 uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32_t length) {
  auto &c=display13FBPower;if(!c.lock)return kIOReturnNotReady;
@@ -7821,6 +7833,16 @@ uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32
  const auto orgWrite=FunctionCast(wrapDisplay13WriteAUX,s->orgDisplay13WriteAUX);
  const auto orgRead=reinterpret_cast<uint32_t (*)(void *,uint32_t,void *,uint32_t)>(s->orgDisplay13ReadAUX);
  uint32_t r;bool translated=false;
+ // -wex-edp-no-assr: the donor's linkTraining/fastLinkTraining write EDP_CONFIGURATION_SET (0x10A)
+ // from port+0x118 (= sink 0x00D bit0, ASSR capable). Firmware and Linux i915 light this panel with
+ // ASSR off on both ends (sink 0x10A=0, DP_TP_CTL bit6=0), so keep bit0 (ALTERNATE_SCRAMBLER_RESET_ENABLE)
+ // clear; the source side is kept off in the framing step. Every panel 0x10A write is recorded.
+ uint8_t assrCopy[16];uint32_t assrAsked=UINT32_MAX;
+ if(panel && data && length && length<=16 && address<=0x10A && address+length>0x10A) {
+  memcpy(assrCopy,data,length);assrAsked=assrCopy[0x10A-address];
+  if(s->display13EDPNoASSR)assrCopy[0x10A-address]&=0xFEU;
+  data=assrCopy;
+ }
  if(panel && s->display13EDPRateSelect && orgRead && data && length && length<=16 && address<=0x100 && address+length>0x100) {
   const auto code=static_cast<const uint8_t *>(data)[0x100-address];
   const auto index=display13PanelRateIndex(port,code,orgRead);
@@ -7855,9 +7877,19 @@ uint32_t XE::wrapDisplay13WriteAUX(void *port,uint32_t address,void *data,uint32
   }
  }
  if(!translated)r=orgWrite(port,address,data,length);
+ if(assrAsked!=UINT32_MAX) {
+  uint8_t back[4] {};const uint32_t rb=orgRead ? orgRead(port,0x10A,back,1) : kIOReturnNotReady;
+  static uint64_t count;
+  const uint64_t rec[8] {1,++count,address,length,assrAsked,assrCopy[0x10A-address],r,(uint64_t(rb)<<8)|back[0]};
+  IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPASSRWrite",rec,sizeof(rec));
+ }
  // TRAINING_PATTERN_SET (0x102) back to 0 ends link training: snapshot the panel's view.
  if(panel && orgRead && !r && data && address<=0x102 && address+length>0x102 && !(static_cast<const uint8_t *>(data)[0x102-address]&0x0F))
+ {
   display13PanelLinkStatus(port,orgRead,0x102);
+  const auto &f=s->display13FramingRecord;
+  if(f[0])IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPFraming",f,sizeof(f));
+ }
  IOLockLock(c.lock);const bool complete=display13AUXReady(port,false);IOLockUnlock(c.lock);
  return r ? r : complete ? 0 : kIOReturnNotReady;
 }
@@ -8277,8 +8309,18 @@ uint32_t XE::wrapDisplay13TrainingPattern(void *path,uint32_t pattern) {
         (!r.reason || (r.reason==2 && r.clockBefore==r.clockWanted && r.funcBefore==r.funcWanted));
     }
    } else {
-    const auto r=XELP::SSTProgram::framing(read,write,binding.pipe,p[0x11A],(s->adlnOutputWiring.panel&(1U<<binding.ddi))!=0,s->tglSinkFramingReady,p[0x118],true);
+    const bool panelPort=(s->adlnOutputWiring.panel&(1U<<binding.ddi))!=0;
+    // -wex-edp-no-assr: DP_TP_CTL bit6 is Alternate SR Enable (TGL PRM Vol2c Part1 p.601, eDP only,
+    // "must not be changed while the DDI function is enabled"); keep it clear like the firmware.
+    const uint32_t alternate=panelPort && s->display13EDPNoASSR ? 0U : p[0x118];
+    const auto r=XELP::SSTProgram::framing(read,write,binding.pipe,p[0x11A],panelPort,s->tglSinkFramingReady,alternate,true);
     ok=r.ready && r.after!=UINT32_MAX && !(r.after&0x08000000U) && (!r.active || r.after==r.wanted);
+    if(panelPort) {
+     // WEXEDPFraming: {1,count,pattern,DP_TP_CTL before,wanted,after,alternate applied,port+0x118,alternate asked,no-assr,pipe,ddi}
+     auto &f=s->display13FramingRecord;
+     f[0]=1;++f[1];f[2]=pattern;f[3]=r.before;f[4]=r.wanted;f[5]=r.after;f[6]=r.alternate;f[7]=p[0x118];
+     f[8]=alternate;f[9]=s->display13EDPNoASSR;f[10]=binding.pipe;f[11]=binding.ddi;
+    }
    }
   }
   IOLockUnlock(c.lock);return ok;
@@ -8914,6 +8956,8 @@ void XE::display13PanelLiveState() {
  auto root=IORegistryEntry::getRegistryRoot();
  if(!first && (io.read(0x60400)&0x80000000U)){first=true;root->setProperty("WEXPanelLiveFirst",r,sizeof(r));}
  root->setProperty("WEXPanelLiveLast",r,sizeof(r));
+ const auto &f=callbackXE->display13FramingRecord;
+ if(f[0])root->setProperty("WEXEDPFraming",f,sizeof(f));
 }
 uint32_t XE::wrapAlderLakeNConnectionAttr(IOService *fb,int connection,uint32_t attribute,unsigned long *value) {
     uint64_t r[16] {1,2,0,static_cast<uint32_t>(connection),attribute};
@@ -21060,7 +21104,8 @@ uint32_t XE::wrapTGLTrainingPattern(void *path, uint32_t pattern) {
 				const auto read=[&](uint32_t off){return *reinterpret_cast<volatile uint32_t *>(base+off);};
 				const auto write=[&](uint32_t off,uint32_t value){*reinterpret_cast<volatile uint32_t *>(base+off)=value;};
 				const auto framing=XELP::SSTProgram::framing(read,write,transcoder,p[0x11A],
-					config[2]==0,callbackXE->tglSinkFramingReady,p[0x118],true);
+					config[2]==0,callbackXE->tglSinkFramingReady,
+					config[2]==0 && callbackXE->display13EDPNoASSR ? 0U : p[0x118],true);
 				const auto before=framing.before,wanted=framing.wanted;
 				const auto activeSST=framing.active,alternateSR=framing.alternate;
 				uint64_t record[13] {}, uptime;

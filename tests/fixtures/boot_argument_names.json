@@ -6,6 +6,7 @@
   "-wex-edp-intel-oui": [],
   "-wex-panel-diag": [],
   "-wex-pipe-white": [],
+  "-wex-edp-no-assr": [],
   "-wex-hdmi-audio": [],
   "-wex-dsi-audit": [],
   "-wex-dsi-60hz": [],
